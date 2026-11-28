@@ -213,28 +213,19 @@ ACRONYM_EXPANSIONS: dict[str, str] = {
     'AM': 'A M', 'PM': 'P M', 'AD': 'A D', 'BC': 'B C',
 }
 
-# SCREAMING_SNAKE_CASE identifiers (env vars, constants: FALLBACK_UNKNOWN_VOICE). The
+# Upper- and lowercase snake_case identifiers, optionally wrapped in Markdown emphasis. The
 # markdown underscore rules would strip the separators and fuse the parts into one all-caps
 # blob that gets letter-spelled ("F A L L B A C K U N K N O W N ..."), which sounds like
 # static; each underscore-separated part is resolved on its own instead.
-_SNAKE_CASE_RE = re.compile(r'\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b')
+_SNAKE_CASE_RE = re.compile(
+    r'(?<!\w)(?P<wrap>_{0,3})'
+    r'(?P<identifier>[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)'
+    r'(?P=wrap)(?!\w)'
+)
 
-# The product's own name, in any casing/separator (pocket-tts, PocketTTS, "Pocket TTS",
-# docker-pocket-tts). Protected as a unit BEFORE the generic acronym passes so it reads as
-# "Pocket T T S" / "Docker Pocket T T S" — NOT "pocket text to speech" (the curated 'TTS'
-# expansion) and not shredded by sentencepiece. It is spoken in every context, including
-# inside a repo path ("nemo404PDX/docker-pocket-tts" -> ".../Docker Pocket T T S"), because
-# that IS the product's own name being referenced. The optional docker prefix must be
-# consumed as one unit: (?<!\w) rejects a match starting mid-word, and matching left-to-right
-# lets the docker-prefixed form win over a bare "pocket-tts" partial (which would otherwise
-# leave a dangling "docker-"). The trailing lookahead keeps it OUT of longer tokens
-# ("pocket-tts-server", "docker-pocket-tts.tar.gz" — a dot/hyphen/word char follows "tts"),
-# so those stay filenames. Longer identifiers (POCKET_TTS_MAX_...) are already resolved
-# part-by-part by the snake-case pass that runs first, so this only sees standalone forms.
-# The trailing lookahead rejects a TOKEN CONTINUATION — "tts" followed by word chars, or a
-# dot/hyphen that leads into more word chars ("pocket-tts-server", "docker-pocket-tts.tar.gz")
-# — but NOT terminal punctuation: "pocket-tts." (sentence end) still matches. (?![\w.-]*\w)
-# is true only when no word char follows through any run of word/dot/hyphen chars.
+# Say the product name as "Pocket T T S" instead of "pocket text to speech".
+# Literal URLs, Unix paths, and filenames have already been protected. The trailing
+# lookahead rejects longer words or names, but allows a sentence-ending period.
 _PRODUCT_NAME_RE = re.compile(
     r'(?<!\w)(?:docker[\s_-])?pocket[\s_-]?tts\b(?![\w.-]*\w)', re.IGNORECASE
 )
@@ -557,27 +548,18 @@ def _protect_tokens(text: str) -> tuple[str, dict[str, str]]:
 
         text = pattern.sub(replace, text)
 
-    # SCREAMING_SNAKE_CASE identifiers (env vars: FALLBACK_UNKNOWN_VOICE). Protected first —
-    # the markdown underscore rules would otherwise strip the separators and fuse the parts
-    # into one all-caps blob that gets letter-spelled ("F A L L B A C K U N K N O W N ...").
-    protect(_SNAKE_CASE_RE, _resolve_snake_case)
-    # The product's own name in any casing/separator (pocket-tts, PocketTTS). Runs after the
-    # snake pass so longer identifiers are already resolved; protects standalone forms from
-    # the generic acronym passes ("tts" -> "text to speech") and sentencepiece shredding. It
-    # must run BEFORE _FILENAME_RE: inside a path/repo name ("nemo404PDX/docker-pocket-tts")
-    # its (?<![/\w]) lookbehind rejects it, so the filename pass then protects the whole token
-    # intact; if it ran after, the lookbehind would see the protection token instead of the slash.
-    protect(_PRODUCT_NAME_RE, _product_name_replacement)
     protect(_VERSION_RE)
-    # Bare URLs before unix paths: otherwise the path part would be protected separately
-    # (leaving "https://" + frozen tail) and the slash-connector pass would inject "slash".
+    # Protect literal URLs, paths and filenames before splitting their underscore parts.
     def _url_value(match: re.Match[str]) -> str:
-        # Trailing sentence punctuation is not part of the URL.
         return match.group(0).rstrip('.,;:!?)')
 
     protect(_URL_RE, _url_value)
     protect(_UNIX_PATH_RE)
     protect(_FILENAME_RE)
+    # Resolve identifiers before Markdown can erase their underscores or inline code
+    # can freeze the unpronounceable spelling. Consume paired emphasis underscores too.
+    protect(_SNAKE_CASE_RE, _resolve_snake_case)
+    protect(_PRODUCT_NAME_RE, _product_name_replacement)
     protect(_BARE_HASH_RE, skip_camel=True)
     # Mixed letters+digits (nemo404PDX, llama3): RESOLVE to a spoken form at protection
     # time instead of freezing the raw token — sentencepiece shreds a frozen one into
@@ -740,35 +722,40 @@ def _resolve_mixed_alnum(match: re.Match[str]) -> str:
 
 
 def _resolve_snake_case(match: re.Match[str]) -> str:
-    """Spoken form of a SCREAMING_SNAKE_CASE identifier (FALLBACK_UNKNOWN_VOICE).
-
-    Each underscore-separated part resolves with the same rules as the all-caps pass —
-    real words lowercase ("fallback"), true acronyms spell out ("TTS" -> "T T S") — so
-    env vars read naturally instead of being letter-spelled as one fused blob. Digits are
-    kept intact for the number-expansion stage that runs later.
-    """
-    parts = match.group(0).split('_')
+    """Speak an identifier without fusing words, spelling words, or dropping digits."""
+    identifier = match.group('identifier')
+    if identifier == 'pocket_tts':
+        return 'Pocket T T S'
+    if identifier == 'docker_pocket_tts':
+        return 'Docker Pocket T T S'
     resolved: list[str] = []
-    for part in parts:
-        if not part:
-            continue
-        if part.isdigit():
-            # Expand now: the resolved value is frozen inside a protection token, so the
-            # number-expansion pass never sees it ("MAX_RETRIES_3" -> "max retries three").
-            resolved.append(_NUMBER_PREPROCESSOR.process(part))
-        elif part.isupper() and len(part) >= 2:
-            # Letter-spelled curated forms first ("EOS" -> "E O S"). Phrase expansions are
-            # prose-only: inside an identifier TTS stays letter-spelled ("pocket T T S max
-            # frames"), never "text to speech". Then real words lowercase, then spell out.
-            spoken = ACRONYM_EXPANSIONS.get(part)
-            if spoken and re.fullmatch(r'[A-Z]( [A-Z])*', spoken):
-                resolved.append(spoken)
-            elif _is_english_word(part) or _is_word_acronym(part):
-                resolved.append(part.lower())
+    for component in identifier.split('_'):
+        for part in re.findall(r'[A-Za-z]+|[0-9]+', component):
+            if part.isdigit():
+                # Restored after the main number pass, so resolve digits here.
+                resolved.append(_NUMBER_PREPROCESSOR.process(part))
+            elif part.islower():
+                resolved.append(part)
             else:
-                resolved.append(' '.join(part))
-        else:
-            resolved.append(' '.join(part))
+                spoken = ACRONYM_EXPANSIONS.get(part)
+                if spoken and re.fullmatch(r'[A-Z]( [A-Z])*', spoken):
+                    resolved.append(spoken)
+                elif spoken:
+                    # Prose expansions are not appropriate inside identifiers.
+                    resolved.append(' '.join(part))
+                elif _is_english_word(part):
+                    resolved.append(part.lower())
+                else:
+                    word_pronunciation = _is_word_acronym(part)
+                    # Respect dictionary-confirmed initialisms. For unknown longer,
+                    # vowel-bearing components, prefer the word/name reading.
+                    if word_pronunciation or (
+                        word_pronunciation is None and len(part) >= 5
+                        and re.search(r'[AEIOUY]', part)
+                    ):
+                        resolved.append(part.lower())
+                    else:
+                        resolved.append(' '.join(part))
     return ' '.join(resolved)
 
 
@@ -848,7 +835,7 @@ def _phoneme_letters(phones: str) -> list[str]:
     return re.findall(r'[A-Z]+', re.sub(r'\d', '', phones.upper()))
 
 
-def _is_word_acronym(token: str) -> bool:
+def _is_word_acronym(token: str) -> bool | None:
     """True if an all-caps token is pronounced as a single word rather than spelled out.
 
     An initialism's CMU entry IS its letters read one by one (FBI -> /f b ay/), while a
@@ -857,13 +844,13 @@ def _is_word_acronym(token: str) -> bool:
     """
     pron = _load_pronouncing()
     if pron is None:
-        return False
+        return None
     try:
         phones = pron.phones_for_word(token.lower())
     except Exception:  # pragma: no cover - defensive; a lookup error shouldn't kill TTS
-        return False
+        return None
     if not phones:
-        return False
+        return None
     actual = _phoneme_letters(phones[0])
     expected = _phoneme_letters(' '.join(_LETTER_PHONEMES.get(c, '') for c in token.upper()))
     # If the stored pronunciation is exactly the letters spelled out, it's an initialism.

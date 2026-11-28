@@ -154,6 +154,34 @@ def test_unsupported_format_returns_400(monkeypatch):
     assert body['error']['code'] == 'unsupported_format'
 
 
+def test_speech_route_passes_spoken_identifiers_to_synthesis(monkeypatch):
+    from types import SimpleNamespace
+
+    voice_state = object()
+    fake_tts = SimpleNamespace(
+        validate_voice=lambda voice: (True, ''),
+        get_voice_state=lambda voice: voice_state,
+    )
+    monkeypatch.setattr(routes, 'get_tts_service', lambda: fake_tts)
+    monkeypatch.setattr(routes, 'is_supported_format', lambda fmt: True)
+    received = []
+
+    def capture(tts, state, segments, fmt):
+        assert tts is fake_tts and state is voice_state and fmt == 'wav'
+        received.extend(segments)
+        return b'fake wav', 200
+
+    monkeypatch.setattr(routes, '_generate_file', capture)
+    client = make_app(API_KEY='', TTS_NORMALIZE_DEFAULT=True, STREAM_DEFAULT=False).test_client()
+    response = client.post('/v1/audio/speech', json={
+        'input': 'Returned __INVALID_FINAL_ANSWER__. Try ERROR_HTTP2_TIMEOUT.',
+        'response_format': 'wav',
+        'segmentation': 'sentence',
+    })
+    assert response.status_code == 200
+    assert received == ['Returned invalid final answer.', 'Try error H T T P two timeout.']
+
+
 def test_supported_format_passes_validation(monkeypatch):
     monkeypatch.setattr(routes, 'is_supported_format', lambda fmt: fmt in {'wav', 'mp3', 'flac', 'pcm'})
 

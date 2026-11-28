@@ -476,6 +476,58 @@ def test_snake_case_identifier_is_resolved_per_part():
     assert 'fallback unknown voice' in out
 
 
+@pytest.mark.parametrize('source,spoken', [
+    ('INVALID_FINAL_ANSWER', 'invalid final answer'),
+    ('_INVALID_FINAL_ANSWER_', 'invalid final answer'),
+    ('__INVALID_FINAL_ANSWER__', 'invalid final answer'),
+    ('___INVALID_FINAL_ANSWER___', 'invalid final answer'),
+    ('**INVALID_FINAL_ANSWER**', 'invalid final answer'),
+    (chr(96) + 'INVALID_FINAL_ANSWER' + chr(96), 'invalid final answer'),
+    ('INVALID_ARGUMENTS', 'invalid arguments'),
+    ('MALFORMED_NUMERIC_TEXT', 'malformed numeric text'),
+    ('ERROR_HTTP2_TIMEOUT', 'error H T T P two timeout'),
+    ('POCKET_TTS_CPU_2', 'pocket T T S C P U two'),
+    ('tool_result_failed', 'tool result failed'),
+    ('pocket_tts', 'Pocket T T S'),
+    ('__docker_pocket_tts__', 'Docker Pocket T T S'),
+])
+def test_identifier_pronunciation(source, spoken):
+    assert normalize_tts_text(f'Returned {source}.') == f'Returned {spoken}.'
+
+
+def test_identifier_words_survive_missing_dictionaries(monkeypatch):
+    import app.services.normalize as normalize_mod
+
+    monkeypatch.setattr(normalize_mod, '_load_spell_checker', lambda: None)
+    monkeypatch.setattr(normalize_mod, '_load_pronouncing', lambda: None)
+    assert normalize_tts_text('_INVALID_FINAL_ANSWER_') == 'invalid final answer'
+    assert normalize_tts_text('FBI_API_RETRIES_3') == 'F B I A P I retries three'
+
+
+def test_long_dictionary_confirmed_initialism_still_spells_out(monkeypatch):
+    import app.services.normalize as normalize_mod
+
+    class Pronunciations:
+        def phones_for_word(self, word):
+            if word == 'naacp':
+                return [' '.join(normalize_mod._LETTER_PHONEMES[c] for c in word.upper())]
+            return []
+
+    monkeypatch.setattr(normalize_mod, '_load_spell_checker', lambda: None)
+    monkeypatch.setattr(normalize_mod, '_load_pronouncing', Pronunciations)
+    assert normalize_tts_text('NAACP_REPORT') == 'N A A C P report'
+
+
+@pytest.mark.parametrize('literal', [
+    'https://example.com/INVALID_FINAL_ANSWER',
+    '/tmp/INVALID_FINAL_ANSWER.log',
+    'INVALID_FINAL_ANSWER.log',
+    'tool_result_failed.json',
+])
+def test_identifier_normalization_does_not_rewrite_literal_references(literal):
+    assert normalize_tts_text(f'See {literal} for details.') == f'See {literal} for details.'
+
+
 def test_snake_case_with_acronym_part_spells_out():
     import app.services.normalize as normalize_mod
 
