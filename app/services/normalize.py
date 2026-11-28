@@ -52,6 +52,7 @@ _WEAK_PUNCT = ',;:'
 
 _CODE_BLOCK_RE = re.compile(r'```[\s\S]*?```')
 _INLINE_CODE_RE = re.compile(r'`([^`]+)`')
+_JOINED_SENTENCE_RE = re.compile(r'(?<=[A-Za-z]{2})\.(?=(?:Okay|Next|Now|Then|However|Therefore|Meanwhile|The|This|That)\b)')
 _IMAGE_RE = re.compile(r'!\[.*?\]\(.*?\)')
 _LINK_RE = re.compile(r'\[([^\]]+)\]\([^)]*\)')
 _HEADING_RE = re.compile(r'^#{1,6}\s+', re.MULTILINE)
@@ -74,7 +75,15 @@ _TABLE_SINGLELINE_RE = re.compile(r'\|[^\n]*\|\s*\|[^\n]*\|\s*(?:\|[^\n]*\|\s*)+
 # Overridable at runtime via POCKET_TTS_HERMES_MARKER_PATTERN — see _strip_hermes_marker_lines.
 DEFAULT_HERMES_MARKER_PATTERN = r'/?\[[/\s]*(?:terminal|OUT-OF-BAND USER MESSAGE)[^\]]*\]'
 _FILENAME_RE = re.compile(
-    r'(?<!\.)\b[a-z0-9_-]+\.[a-z0-9_-]{2,}(?:\.[a-z0-9._-]+)*\b', re.IGNORECASE
+    # Do not freeze bare decimals as filenames, including ones with trailing zeros.
+    r'(?<!\.)\b(?!\d+\.\d+(?![\w-]|\.[\w-]))'
+    r'[a-z0-9_-]+\.[a-z0-9_-]{2,}(?:\.[a-z0-9._-]+)*\b', re.IGNORECASE
+)
+# Conventional documentation filenames have predictable spoken forms. Match the
+# complete name only; leave URLs, paths, and arbitrary filenames alone.
+_DOC_FILENAME_RE = re.compile(
+    r'(?<![-\w./+\\])(?:README|SPEC|DESIGN|AGENTS|SOUL)\.md(?![-\w/+\\]|\.\w)',
+    re.IGNORECASE,
 )
 # Bare git-style short hashes (5-12 hex chars containing at least one digit AND one
 # letter), e.g. "68187ab" or each half of a range like "52c36f7..68187ab". Git hashes are
@@ -194,11 +203,11 @@ ACRONYM_EXPANSIONS: dict[str, str] = {
     'URL': 'U R L', 'URI': 'U R I', 'UUID': 'U U I D', 'JSON': 'J S O N',
     'XML': 'X M L', 'HTML': 'H T M L', 'CSS': 'C S S', 'SQL': 'S Q L',
     'SSH': 'S S H', 'DNS': 'D N S', 'HTTP': 'H T T P', 'HTTPS': 'H T T P S',
-    'TCP': 'T C P', 'UDP': 'U D P', 'LAN': 'L A N', 'WAN': 'W A N',
+    'TCP': 'T C P', 'UDP': 'U D P', 'LTE': 'L T E', 'WAN': 'W A N',
     'RAM': 'R A M', 'ROM': 'R O M', 'USB': 'U S B', 'HDD': 'H D D',
     'SSD': 'S S D', 'LED': 'L E D', 'LCD': 'L C D', 'TV': 'T V',
     'PC': 'P C', 'OS': 'O S', 'CLI': 'C L I', 'SDK': 'S D K',
-    'IDE': 'I D E', 'CI': 'C I', 'CDN': 'C D N', 'OTA': 'O T A',
+    'IDE': 'I D E', 'CI': 'C I', 'CD': 'C D', 'CDN': 'C D N', 'OTA': 'O T A',
     'FAQ': 'F A Q', 'DIY': 'D I Y', 'FYI': 'F Y I', 'IMO': 'I M O',
     'ETA': 'E T A', 'CEO': 'C E O', 'CTO': 'C T O', 'COO': 'C O O',
     'KPI': 'K P I', 'ROI': 'R O I', 'SLA': 'S L A', 'SLO': 'S L O',
@@ -208,10 +217,82 @@ ACRONYM_EXPANSIONS: dict[str, str] = {
     # generic passes would read them as a word ("eos" -> whisper hears "iOS"/"Essex").
     # Spelled out letter by letter instead.
     'EOS': 'E O S', 'EOF': 'E O F', 'EOL': 'E O L',
+    'AST': 'A S T',
+    'README': 'read me',
+    'LAN': 'lan',
+    'SSN': 'S S N',
     # Context-dependent: real English words in the dictionary, but ALL-CAPS usage is a
     # time/era marker that must be spelled out ("nine AM" -> "nine A M", not "nine am").
     'AM': 'A M', 'PM': 'P M', 'AD': 'A D', 'BC': 'B C',
 }
+
+# Render standalone redaction labels as words, not literal bracketed identifiers.
+_REDACTION_LABEL_RE = re.compile(
+    r'\[(?P<identifier>ACCOUNT_?NUMBER|PRIVATE_?EMAIL|PRIVATE_?ADDRESS|PRIVATE_?PHONE)\]'
+    r'(?![\[(])'
+)
+_REDACTION_SPEECH = {
+    'ACCOUNTNUMBER': 'account number', 'PRIVATEEMAIL': 'private email',
+    'PRIVATEADDRESS': 'private address', 'PRIVATEPHONE': 'private phone',
+}
+# Older Hermes Desktop builds strip identifier underscores before sending speech.
+# Repair only known compact spellings; guessing word boundaries would mangle acronyms.
+_COMPACT_IDENTIFIER_SPEECH = {
+    'UPSTREAMAPIKEY': 'upstream A P I key', 'UPSTREAMBASEURL': 'upstream base U R L',
+    'TRACERURL': 'tracer U R L', 'REFUSETHRESHOLD': 'refuse threshold',
+    'AUDITPATH': 'audit path', 'MASKMODE': 'mask mode',
+    'INVALIDFINALANSWER': 'invalid final answer',
+    'DEFAULTCODEXBASEURL': 'default codex base U R L',
+}
+_COMPACT_IDENTIFIER_RE = re.compile(
+    r'\b(?:' + '|'.join(_COMPACT_IDENTIFIER_SPEECH) + r')\b'
+)
+# Speak JSON argument assignment and the SSN key; leave the values and other keys alone.
+_ARGS_OBJECT_RE = re.compile(r'\bargs\s*=\s*(?=\{\s*")')
+_JSON_SSN_KEY_RE = re.compile(r'([,{]\s*)"ssn"(?=\s*:)')
+_SPOKEN_VERSION_ROUTE_RE = re.compile(r'\bslash\s+v\s*(?=\d{1,3}\b)', re.IGNORECASE)
+# Old speech clients can drop the filename and swallow a quoted URL's closing
+# delimiters. Only remove the dangling assignment for a known URL constant.
+_ORPHANED_URL_ASSIGNMENT_RE = re.compile(
+    r'\(\s*:\d+\s+(DEFAULT_?CODEX_?BASE_?URL)\s*=\s*["\'](?=\s|$)'
+)
+_SOURCE_LINE_REF_RE = re.compile(
+    r'(?<![\w./-])(?:[\w-]+/)*([\w-]+)\.(py|ts|tsx|js|jsx|rs|go|cs|java):'
+    r'(\d+)(?:[-\u2013\u2014](\d+))?(?![\w/])'
+)
+_HTTP_API_ROUTE_RE = re.compile(r'(?<![\w:/.-])/v(\d+)((?:/[a-z][a-z0-9_-]*)+)(?![\w/-]|\.\w)', re.IGNORECASE)
+_QUOTED_URL_ASSIGNMENT_RE = re.compile(
+    r'(\b[A-Za-z][A-Za-z0-9_]*\s*)=\s*(["\'])https?://'
+    r'([a-z0-9.-]+)(?::(\d{1,5}))?((?:/[a-z0-9_-]+)*)(?:[?#][^"\'\s]*)?\2', re.IGNORECASE
+)
+_SPOKEN_TECH_TERMS = {
+    'e2e': 'end to end', 'grpc': 'G R P C',
+    'ipv4': 'I P version four', 'ipv6': 'I P version six',
+    'http/2': 'H T T P version two', 'http/3': 'H T T P version three',
+    'usb-c': 'U S B C',
+}
+_SPOKEN_TECH_RE = re.compile(
+    r'(?<![\w/.-])(?:' + '|'.join(map(re.escape, _SPOKEN_TECH_TERMS)) + r')(?![\w/]|\.\w)',
+    re.IGNORECASE,
+)
+
+
+def _speak_source_line(match: re.Match[str]) -> str:
+    stem, extension, start, stop = match.groups()
+    line = f'lines {start} to {stop}' if stop else f'line {start}'
+    return f"{re.sub(r'[_-]+', ' ', stem).lower()} dot {' '.join(extension.upper())}, {line}"
+
+
+def _speak_quoted_url_assignment(match: re.Match[str]) -> str:
+    key, _, host, port, path = match.groups()
+    # Only read scheme-free host, port and path. Queries and fragments may contain secrets.
+    host_words = host.lower().replace('.', ' dot ')
+    path_words = path.lower().replace('/', ' slash ').replace('-', ' dash ').replace('_', ' underscore ')
+    path_words = re.sub(r'\bapi\b', 'API', path_words)
+    port_words = f' port {port}' if port else ''
+    return f'{key.rstrip()} equals {host_words}{port_words}{path_words}'
+# A lowercase status assignment is an HTTP initialism, not a word.
+_HTTP_STATUS_RE = re.compile(r'\bhttp(?=\s*=\s*[1-5][0-9]{2}\b)', re.IGNORECASE)
 
 # Upper- and lowercase snake_case identifiers, optionally wrapped in Markdown emphasis. The
 # markdown underscore rules would strip the separators and fuse the parts into one all-caps
@@ -548,16 +629,40 @@ def _protect_tokens(text: str) -> tuple[str, dict[str, str]]:
 
         text = pattern.sub(replace, text)
 
+    text = _ORPHANED_URL_ASSIGNMENT_RE.sub(r'\1,', text)
+    text = _QUOTED_URL_ASSIGNMENT_RE.sub(_speak_quoted_url_assignment, text)
+    protect(_SOURCE_LINE_REF_RE, lambda m: _NUMBER_PREPROCESSOR.process(_speak_source_line(m)))
+    # Match API routes after URLs so no path inside a URL is picked up.
     protect(_VERSION_RE)
     # Protect literal URLs, paths and filenames before splitting their underscore parts.
     def _url_value(match: re.Match[str]) -> str:
         return match.group(0).rstrip('.,;:!?)')
 
     protect(_URL_RE, _url_value)
+    protect(_HTTP_API_ROUTE_RE, lambda m: _NUMBER_PREPROCESSOR.process(
+        f"slash vee {m[1]}{m[2].replace('/', ' slash ').replace('-', ' dash ').replace('_', ' underscore ')}"
+    ))
     protect(_UNIX_PATH_RE)
+    # Desktop may have converted the path’s delimiters into words already.
+    text = _SPOKEN_VERSION_ROUTE_RE.sub('slash vee ', text)
+    # Repair accidental joins at common prose sentence starts before the
+    # filename matcher sees them. This does not touch inline code or URLs.
+    text = ''.join(
+        part if index % 2 else _JOINED_SENTENCE_RE.sub('. ', part)
+        for index, part in enumerate(re.split(r'(`[^`]+`)', text))
+    )
+    protect(
+        _DOC_FILENAME_RE,
+        lambda m: ACRONYM_EXPANSIONS.get(m.group(0)[:-3].upper(), m.group(0)[:-3].lower())
+        + ' dot M D',
+    )
     protect(_FILENAME_RE)
+    protect(_SPOKEN_TECH_RE, lambda m: _SPOKEN_TECH_TERMS[m[0].lower()])
     # Resolve identifiers before Markdown can erase their underscores or inline code
     # can freeze the unpronounceable spelling. Consume paired emphasis underscores too.
+    protect(_REDACTION_LABEL_RE, lambda m: _REDACTION_SPEECH[m['identifier'].replace('_', '')])
+    protect(_COMPACT_IDENTIFIER_RE, lambda m: _COMPACT_IDENTIFIER_SPEECH[m[0]])
+    protect(_HTTP_STATUS_RE, lambda _: 'H T T P')
     protect(_SNAKE_CASE_RE, _resolve_snake_case)
     protect(_PRODUCT_NAME_RE, _product_name_replacement)
     protect(_BARE_HASH_RE, skip_camel=True)
@@ -574,7 +679,9 @@ def _protect_tokens(text: str) -> tuple[str, dict[str, str]]:
     # four P D X"), and URLs/paths stay intact. The span's value may contain inner protection
     # tokens; _restore_tokens unwraps them (outer-first, reverse insertion order).
     def _inline_code_value(match: re.Match[str]) -> str:
-        content = match.group(1)
+        # Bare all-caps words and initialisms inside backticks need the same
+        # treatment as prose. Already-protected filenames and identifiers stay intact.
+        content = _expand_acronyms(match.group(1))
         # Symbols inside a frozen span never see the main connector/number passes (which run
         # on protected text), so apply them here in pipeline order — plus, equals, number
         # expansion, slash. A raw "=", "+" or "/" reaching sentencepiece is an unknown token
@@ -586,6 +693,9 @@ def _protect_tokens(text: str) -> tuple[str, dict[str, str]]:
         content = _NUMBER_PREPROCESSOR.process(content)
         return _expand_slash_connectors(content)
 
+    # Hermes Desktop may have removed the backticks already.
+    text = _ARGS_OBJECT_RE.sub('args equals ', text)
+    text = _JSON_SSN_KEY_RE.sub(r'\1"social security number"', text)
     protect(_INLINE_CODE_RE, _inline_code_value)
     return text, token_map
 
@@ -696,6 +806,26 @@ _CAMEL_ACRONYM_RE = re.compile(r'(?<!\x02)\b[A-Z][a-z0-9]*[A-Z]{2}[A-Za-z0-9]*\b
 
 def _decompose_camel_acronym(match: re.Match[str]) -> str:
     """Resolve a mixed-case token part by part (WebUI -> "web U I")."""
+    token = match.group(0)
+    inflected = re.fullmatch(r"([A-Z]{2,})(s|es|ed|ing|er|ers|est|ly|[a-z](?:ed|ing|er|ers|est))", token)
+    if inflected:
+        stem, suffix = inflected.groups()
+        curated = ACRONYM_EXPANSIONS.get(stem)
+        # Plural initialisms retain letter-by-letter pronunciation. Attach the
+        # ending to the last letter so the model doesn't read "s" on its own.
+        if suffix == 's' and curated:
+            if re.fullmatch(r'[A-Z]( [A-Z])*', curated):
+                return curated + "'s"
+            return curated + 's'
+        if not curated:
+            if _is_english_word(token) and (_is_english_word(stem) or _is_word_acronym(stem)):
+                return token.lower()
+            if suffix == 's':
+                word_acronym = _is_word_acronym(stem)
+                if word_acronym:
+                    return token.lower()
+                if word_acronym is False:
+                    return ' '.join(stem) + "'s"
     # Digits are kept as their own parts so nothing is dropped ("HTML5" -> "H T M L 5");
     # the number-expansion stage that runs later turns bare digits into words ("five").
     parts = re.findall(r'[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|\d+', match.group(0))
@@ -903,7 +1033,7 @@ def _expand_plus_connectors(text: str, skip_filenames: bool = False) -> str:
 # terminator (\x03) because SCREAMING_SNAKE_CASE identifiers are already resolved by the
 # time this runs ("FRAMES_AFTER_EOS=6" -> "\x02PROT..\x03=6"). Digits/words on the right
 # still flow through number expansion afterwards.
-_EQUALS_SIGN_RE = re.compile(r'([\w\x03])\s*={1,2}\s*(?=[\w\x02])')
+_EQUALS_SIGN_RE = re.compile(r'([\w\x03])\s*={1,2}\s*(?=[\w\x02]|["\'][^\s"\']|[+-](?:\d|\.\d))')
 
 
 def _expand_equals_signs(text: str) -> str:
@@ -1109,7 +1239,8 @@ def _protect_path_dots_for_segmentation(text: str) -> str:
             return token
         return token.replace('.', PATH_DOT_TOKEN)
 
-    return _FILENAME_RE.sub(replace_filename, text)
+    text = _FILENAME_RE.sub(replace_filename, text)
+    return re.sub(r'(?<=\d)\.(?=\d)', PATH_DOT_TOKEN, text)
 
 
 def _restore_path_dots_after_segmentation(text: str) -> str:

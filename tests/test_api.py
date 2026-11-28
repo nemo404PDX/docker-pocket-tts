@@ -174,12 +174,14 @@ def test_speech_route_passes_spoken_identifiers_to_synthesis(monkeypatch):
     monkeypatch.setattr(routes, '_generate_file', capture)
     client = make_app(API_KEY='', TTS_NORMALIZE_DEFAULT=True, STREAM_DEFAULT=False).test_client()
     response = client.post('/v1/audio/speech', json={
-        'input': 'Returned __INVALID_FINAL_ANSWER__. Try ERROR_HTTP2_TIMEOUT.',
+        'input': 'Update the README. The `SPEC` says __INVALID_FINAL_ANSWER__. Try ERROR_HTTP2_TIMEOUT.',
         'response_format': 'wav',
         'segmentation': 'sentence',
     })
     assert response.status_code == 200
-    assert received == ['Returned invalid final answer.', 'Try error H T T P two timeout.']
+    assert received == [
+        'Update the read me.', 'The spec says invalid final answer.', 'Try error H T T P two timeout.',
+    ]
 
 
 def test_supported_format_passes_validation(monkeypatch):

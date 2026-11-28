@@ -55,7 +55,63 @@ def test_leaves_bare_bc_unchanged():
 
 def test_preserves_filename_tokens():
     assert normalize_tts_text('because.exe failed') == 'because.exe failed'
-    assert normalize_tts_text('README.md') == 'README.md'
+    assert normalize_tts_text('tool_result_failed.json') == 'tool_result_failed.json'
+
+
+@pytest.mark.parametrize('name', ['README', '`README`', '**README**', '_README_'])
+def test_readme_is_two_words_in_prose_and_markdown(name):
+    assert normalize_tts_text(f'Open {name}.') == 'Open read me.'
+
+
+def test_common_docs_names_are_spoken_but_paths_and_urls_stay_intact():
+    text = 'Open `README.md` and `SPEC.md`. See /docs/README.md or https://example.com/README.md'
+    assert normalize_tts_text(text) == (
+        'Open read me dot M D and spec dot M D. '
+        'See /docs/README.md or https://example.com/README.md'
+    )
+
+
+@pytest.mark.parametrize('source, spoken', [
+    ('SKIPs', 'skips'),
+    ('**SKIPs**', 'skips'),
+    ('SKIPped', 'skipped'),
+    ('FAILed', 'failed'),
+    ('APIs', "A P I's"),
+    ('GPUs', "G P U's"),
+    ('URLs', "U R L's"),
+    ('WebUI', 'web U I'),
+])
+def test_mixed_case_inflections_do_not_split_the_stem(source, spoken):
+    assert normalize_tts_text(source) == spoken
+    if not source.startswith('**'):
+        assert normalize_tts_text(chr(96) + source + chr(96)) == spoken
+
+
+@pytest.mark.parametrize('value, spoken', [
+    ('0.8', 'zero point eight'),
+    ('0.80', 'zero point eight zero'),
+    ('10.25', 'ten point two five'),
+    ('-0.8', 'negative zero point eight'),
+])
+def test_threshold_assignments_speak_decimals_intact(value, spoken):
+    assignment = f'REFUSE_THRESHOLD={value}'
+    expected = f'refuse threshold equals {spoken}'
+    assert segment_tts_text(assignment) == [expected]
+    assert segment_tts_text(chr(96) + assignment + chr(96)) == [expected]
+
+
+def test_decimal_remains_one_segment_when_normalization_is_off():
+    cfg = TtsPipelineConfig(normalize=False, segmentation='sentence')
+    assert segment_tts_text('Set threshold to 0.80. Continue.', cfg) == [
+        'Set threshold to 0.80.', 'Continue.',
+    ]
+
+
+def test_inline_code_uses_prose_pronunciation_without_changing_python_names():
+    text = 'The `SPEC` uses `AST` with `JSON`, `json.loads` and `INVALID_FINAL_ANSWER`.'
+    assert normalize_tts_text(text) == (
+        'The spec uses A S T with J S O N, json.loads and invalid final answer.'
+    )
 
 
 def test_normalizes_dot_prefixed_tokens():
@@ -113,7 +169,7 @@ def test_sentence_mode_without_normalization_does_not_split_filenames():
 
 def test_sentence_mode_does_not_split_filenames():
     config = TtsPipelineConfig(segmentation='sentence')
-    assert segment_tts_text('Load README.md now.', config) == ['Load README.md now.']
+    assert segment_tts_text('Load README.md now.', config) == ['Load read me dot M D now.']
 
 
 def test_sentence_mode_handles_dot_tokens_without_false_split():
@@ -258,6 +314,75 @@ def test_none_marker_pattern_uses_default():
 # ─────────────────────────────────────────────
 def test_expands_all_caps_acronyms_to_letters():
     assert normalize_tts_text('The IP and CPU are busy.') == 'The I P and C P U are busy.'
+
+
+def test_reads_lan_as_a_word_but_spells_lte():
+    assert normalize_tts_text('Use LAN or LTE.') == 'Use lan or L T E.'
+    assert normalize_tts_text('Use `LAN` or `LTE`.') == 'Use lan or L T E.'
+
+
+@pytest.mark.parametrize('code', [False, True])
+def test_redaction_labels_and_http_status_are_spoken_naturally(code):
+    tags = ['[ACCOUNT_NUMBER]', '[PRIVATE_EMAIL]', '[PRIVATE_ADDRESS]', '[PRIVATE_PHONE]']
+    status = 'http=200'
+    if code:
+        tags = [f'`{tag}`' for tag in tags]
+        status = f'`{status}`'
+    text = f'Replaced: {", ".join(tags)}. Zero raw PII, {status} masked-forward.'
+    assert normalize_tts_text(text) == (
+        'Replaced: account number, private email, private address, private phone. '
+        'Zero raw P I I, H T T P equals two hundred masked-forward.'
+    )
+
+
+@pytest.mark.parametrize(('keys', 'label', 'code'), [
+    ('UPSTREAM_API_KEY and MASK_MODE', 'ACCOUNT_NUMBER', True),
+    ('UPSTREAMAPIKEY and MASKMODE', 'ACCOUNTNUMBER', False),
+])
+def test_reads_hermes_config_keys_and_argument_redactions(keys, label, code):
+    assert normalize_tts_text(keys) == 'upstream A P I key and mask mode'
+    args = 'args={"ssn":"[' + label + ']","note":"keep secret"}'
+    if code:
+        args = f'`{args}`'
+    assert normalize_tts_text(args) == 'args equals {"social security number":"account number","note":"keep secret"}'
+
+
+@pytest.mark.parametrize('tick', ['', '`'])
+def test_speaks_inline_source_references_endpoint_assignment_and_route(tick):
+    text = (
+        f'Endpoint ({tick}auth_constants.py:74 DEFAULT_CODEX_BASE_URL = "https://example.com/backend-api/codex"{tick}), '
+        f'{tick}transport.py:39–43{tick} calls {tick}/v1/models{tick}.'
+    )
+    assert normalize_tts_text(text) == (
+        'Endpoint (auth constants dot P Y, line seventy-four default codex base U R L equals '
+        'example dot com slash backend dash A P I slash codex), transport dot P Y, lines '
+        'thirty-nine to forty-three calls slash vee one slash models.'
+    )
+
+
+def test_cleans_known_url_assignment_that_older_hermes_truncated():
+    assert normalize_tts_text('Endpoint ( :74 DEFAULTCODEXBASEURL = " then continue.') == (
+        'Endpoint default codex base U R L, then continue.'
+    )
+
+
+def test_technical_pronunciations_and_missing_sentence_space():
+    assert normalize_tts_text('E2E uses CI/CD, IPv6, HTTP/2 and gRPC.Okay, check USB-C.') == (
+        'end to end uses C I slash C D, I P version six, H T T P version two and G R P C. Okay, check U S B C.'
+    )
+
+
+def test_reads_endpoint_with_port_but_never_its_query_or_fragment():
+    out = normalize_tts_text('`ENDPOINT="https://example.org:8080/v1/models?key=not-for-speech#also-not"`')
+    assert out.startswith('endpoint equals example dot org port ')
+    assert out.endswith('slash vee one slash models')
+    assert 'not-for-speech' not in out and 'also-not' not in out
+
+
+def test_spells_equals_before_quoted_values_without_dropping_them():
+    assert normalize_tts_text('`mode="safe"` and `note="[PRIVATE_EMAIL]"`') == (
+        'mode equals "safe" and note equals "private email"'
+    )
 
 
 def test_expands_longer_terms_before_shorter():
