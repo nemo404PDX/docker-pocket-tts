@@ -347,6 +347,13 @@ def test_reads_hermes_config_keys_and_argument_redactions(keys, label, code):
     assert normalize_tts_text(args) == 'args equals {"social security number":"account number","note":"keep secret"}'
 
 
+def test_compact_identifiers_from_real_traffic_are_read_as_words():
+    # Debug-proxy reports f4af2eee/c9634d94: these arrived underscore-stripped from
+    # Hermes Desktop and were spelled out letter by letter ("U P S T R E A M M O D E").
+    assert normalize_tts_text('UPSTREAMMODE=codex') == 'upstream mode equals codex'
+    assert normalize_tts_text('the CODEXCLIENTID') == 'the codex client I D'
+
+
 @pytest.mark.parametrize('tick', ['', '`'])
 def test_speaks_inline_source_references_endpoint_assignment_and_route(tick):
     text = (

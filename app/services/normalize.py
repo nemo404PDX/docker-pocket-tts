@@ -243,6 +243,9 @@ _COMPACT_IDENTIFIER_SPEECH = {
     'AUDITPATH': 'audit path', 'MASKMODE': 'mask mode',
     'INVALIDFINALANSWER': 'invalid final answer',
     'DEFAULTCODEXBASEURL': 'default codex base U R L',
+    # Seen spelled out letter by letter in real debug-proxy traffic (reports f4af2eee,
+    # c9634d94): both parts are real words, so read them as words, not "U P S T ...".
+    'UPSTREAMMODE': 'upstream mode', 'CODEXCLIENTID': 'codex client I D',
 }
 _COMPACT_IDENTIFIER_RE = re.compile(
     r'\b(?:' + '|'.join(_COMPACT_IDENTIFIER_SPEECH) + r')\b'
