@@ -1002,3 +1002,18 @@ def test_dot_prefixed_jsonl_uses_the_word_form():
     out = normalize_tts_text('see .jsonl config and .env files')
     assert 'dot jayson ell' in out
     assert 'dot env' in out
+
+
+def test_two_char_word_tails_split_instead_of_letter_recital():
+    # Report 57be1f37 (underscores stripped upstream by markdown handling): the constant
+    # arrived as one all-caps run, SOURCELINEREFRE. With _COMPOUND_MIN_PART = 3 the
+    # two-character RE tail had no valid dictionary segmentation, so the whole token was
+    # letter-spelled. Same class as the SSHASHLISTRE/SLASHLISTRE runs from earlier reports.
+    out = normalize_tts_text('SOURCELINEREFRE only matches curated extensions')
+    assert 'source line ref re' in out
+    assert 'S O U R C E' not in out
+    assert 'slash list re' in normalize_tts_text('SLASHLISTRE letter runs')
+    # Coverage still requires every part to be a real word: uncovered garbage keeps its
+    # existing fallback instead of being split into nonsense.
+    out2 = normalize_tts_text('XPATHS ABCDEF ZZZQ')
+    assert 'X P A T H S' in out2

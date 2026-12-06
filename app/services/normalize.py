@@ -1062,7 +1062,12 @@ def _is_english_word(token: str) -> bool | None:
 
 
 # Minimum length of each part when splitting an unknown compound into words.
-_COMPOUND_MIN_PART = 3
+# Two characters is safe because every part must still be a real dictionary word
+# AND the split must cover the whole token: garbage like XPATHS stays uncovered
+# and keeps its letter fallback, while 2-char tails such as "re" no longer force
+# an alphabet recital ("SOURCELINEREFRE" was heard as S O U R C E ... — report
+# 57be1f37; same for the RE-suffixed SSHASHLISTRE/SLASHLISTRE runs).
+_COMPOUND_MIN_PART = 2
 # Cap on parts: real code identifiers rarely exceed three words, and a tight cap
 # keeps the word-break DP from inventing silly four-way splits of long garbage.
 _COMPOUND_MAX_PARTS = 4
