@@ -53,9 +53,13 @@ def test_leaves_bare_bc_unchanged():
     assert normalize_tts_text('bc it works') == 'bc it works'
 
 
-def test_preserves_filename_tokens():
-    assert normalize_tts_text('because.exe failed') == 'because.exe failed'
-    assert normalize_tts_text('tool_result_failed.json') == 'tool_result_failed.json'
+def test_bare_filenames_are_spoken_not_frozen():
+    # Debug-proxy reports 885a566e/0eaeb22b: a frozen raw filename reached sentencepiece
+    # and was shredded ("reports.jsonl" -> "Sun will part"/"Jessilapart"). The stem now
+    # reads as words and each extension part is spelled out; underscores still never
+    # reach the model (the protection these tests originally guarded).
+    assert normalize_tts_text('because.exe failed') == 'because dot E X E failed'
+    assert normalize_tts_text('tool_result_failed.json') == 'tool result failed dot J S O N'
 
 
 @pytest.mark.parametrize('name', ['README', '`README`', '**README**', '_README_'])
@@ -108,9 +112,12 @@ def test_decimal_remains_one_segment_when_normalization_is_off():
 
 
 def test_inline_code_uses_prose_pronunciation_without_changing_python_names():
+    # json.loads now reads as "json dot L O A D S": filename protection runs before the
+    # inline-code freeze, and a frozen raw dotted name reached sentencepiece intact only
+    # by luck (see reports 885a566e/0eaeb22b for what that luck produced).
     text = 'The `SPEC` uses `AST` with `JSON`, `json.loads` and `INVALID_FINAL_ANSWER`.'
     assert normalize_tts_text(text) == (
-        'The spec uses A S T with J S O N, json.loads and invalid final answer.'
+        'The spec uses A S T with J S O N, json dot L O A D S and invalid final answer.'
     )
 
 
@@ -435,9 +442,12 @@ def test_mixed_case_acronym_with_digits_keeps_everything():
 
 
 def test_acronym_expansion_preserves_surrounding_numbers():
-    # Acronyms expand before number expansion; the IP address digits are untouched.
+    # Acronyms expand before number expansion. IPv4 now reads as digit-per-octet words:
+    # bare IPs used to be frozen raw by filename protection (which matched them first),
+    # so the preprocessor's IP expander never got to run and dots reached sentencepiece.
     out = normalize_tts_text('The IP is 192.168.1.5.')
-    assert 'I P' in out and '192.168.1.5' in out
+    assert 'I P' in out
+    assert 'one nine two dot one six eight dot one dot five' in out
 
 
 def test_lowercase_acronym_is_not_expanded():
@@ -653,11 +663,20 @@ def test_long_dictionary_confirmed_initialism_still_spells_out(monkeypatch):
 @pytest.mark.parametrize('literal', [
     'https://example.com/INVALID_FINAL_ANSWER',
     '/tmp/INVALID_FINAL_ANSWER.log',
-    'INVALID_FINAL_ANSWER.log',
-    'tool_result_failed.json',
 ])
 def test_identifier_normalization_does_not_rewrite_literal_references(literal):
+    # URLs and unix paths stay frozen whole — the identifier rules never rewrite inside them.
     assert normalize_tts_text(f'See {literal} for details.') == f'See {literal} for details.'
+
+
+@pytest.mark.parametrize('literal, spoken', [
+    ('INVALID_FINAL_ANSWER.log', 'invalid final answer dot L O G'),
+    ('tool_result_failed.json', 'tool result failed dot J S O N'),
+])
+def test_bare_identifier_filenames_are_spoken(literal, spoken):
+    # Bare filenames (no path, no URL) now take the spoken filename form instead of
+    # being frozen raw — see reports 885a566e/0eaeb22b for what freezing produced.
+    assert normalize_tts_text(f'See {literal} for details.') == f'See {spoken} for details.'
 
 
 def test_snake_case_with_acronym_part_spells_out():
@@ -889,7 +908,29 @@ def test_cpp_double_plus_is_left_alone():
     assert 'plus' not in out
 
 
-def test_plus_inside_protected_filename_is_untouched():
-    # A "+" inside a protected filename token must not become "plus".
+def test_plus_next_to_spoken_filename_does_not_become_plus():
+    # A "+" adjacent to a filename token must not become "plus" (the connector only
+    # fires between two word operands). The filename itself now reads in spoken form.
     out = normalize_tts_text('save it as my+file.txt now')
-    assert 'my+file.txt' in out
+    assert 'plus' not in out
+    assert 'my+file dot T X T' in out
+
+
+# ─────────────────────────────────────────────
+# Consonant-cluster dot tokens + bare extensions (debug-proxy reports 2026-12-05)
+# ─────────────────────────────────────────────
+def test_dot_prefixed_consonant_cluster_is_spelled_out():
+    # "dot stt venv" fused into one blob and was heard as "Stanven"/"Stven"
+    # (reports 28a43267, dd984df9, 0eaeb22b). Vowel-less segments are spelled out.
+    assert normalize_tts_text('via .stt-venv:') == 'via dot S T T venv:'
+
+
+def test_dot_prefixed_vowel_segments_stay_words():
+    # Segments with a vowel read as words; "git" is a consonant-only exception.
+    assert normalize_tts_text('.env and .git ignored') == 'dot env and dot git ignored'
+
+
+def test_bare_multi_part_extension_is_spoken():
+    # "reports.jsonl" was heard as "Sun will part"/"Jessilapart" (reports 885a566e,
+    # 0eaeb22b): the frozen raw token reached sentencepiece with its '.' and extension.
+    assert normalize_tts_text('pull reports.jsonl apart') == 'pull reports dot J S O N L apart'

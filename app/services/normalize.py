@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from app.services.preprocess import TextPreprocessor
+from app.services.preprocess import TextPreprocessor, expand_ip_addresses
 
 # Child of the 'PocketTTS' base logger (configured by setup_logging). Uses stdlib
 # logging directly — importing app.logging_config here would cycle (logging_config →
@@ -284,6 +284,29 @@ def _speak_source_line(match: re.Match[str]) -> str:
     stem, extension, start, stop = match.groups()
     line = f'lines {start} to {stop}' if stop else f'line {start}'
     return f"{re.sub(r'[_-]+', ' ', stem).lower()} dot {' '.join(extension.upper())}, {line}"
+
+
+def _speak_filename(match: re.Match[str]) -> str:
+    # Spoken form of a bare filename: underscore/hyphen-separated stem words plus
+    # each dotted extension part spelled out letter by letter, following the
+    # convention _speak_source_line already uses ('test_proxy.py' -> 'test proxy dot P Y').
+    # Freezing the raw token instead let sentencepiece shred the '.' and the
+    # extension ("reports.jsonl" was heard as "Sun will part" / "Jessilapart" —
+    # debug-proxy reports 885a566e, 0eaeb22b).
+    parts = [p for p in match.group(0).split('.') if p]
+    stem, *extensions = parts
+    spoken = re.sub(r'[_-]+', ' ', stem).lower()
+    for extension in extensions:
+        spoken += ' dot ' + ' '.join(extension.upper())
+    return spoken
+
+
+# IPv4 must resolve before the generic filename matcher claims it (its stem/extension
+# classes happily match "192.168.1.5"). expand_ip_addresses reads each octet as digit
+# words ("one nine two dot one six eight dot one dot five") — the conventional way to
+# say an address, and the expander the number preprocessor already ships with but could
+# never reach because filename protection froze bare IPs first.
+_IPV4_RE = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
 
 
 def _speak_quoted_url_assignment(match: re.Match[str]) -> str:
@@ -659,7 +682,8 @@ def _protect_tokens(text: str) -> tuple[str, dict[str, str]]:
         lambda m: ACRONYM_EXPANSIONS.get(m.group(0)[:-3].upper(), m.group(0)[:-3].lower())
         + ' dot M D',
     )
-    protect(_FILENAME_RE)
+    protect(_IPV4_RE, lambda m: expand_ip_addresses(m.group(0)))
+    protect(_FILENAME_RE, _speak_filename)
     protect(_SPOKEN_TECH_RE, lambda m: _SPOKEN_TECH_TERMS[m[0].lower()])
     # Resolve identifiers before Markdown can erase their underscores or inline code
     # can freeze the unpronounceable spelling. Consume paired emphasis underscores too.
@@ -1001,10 +1025,30 @@ def _is_english_word(token: str) -> bool | None:
         return None
 
 
+# Segments inside dot-prefixed tokens that are pure consonant clusters cannot be
+# pronounced as words: the model fuses them with what follows ("dot stt venv" was
+# heard as "Stanven"/"Stven" — debug-proxy reports 28a43267, dd984df9, 0eaeb22b).
+# Spell such segments out letter by letter instead; keep segments containing a
+# vowel (readable as words) plus the few consonant-only tokens that ARE spoken as
+# words ("git").
+_DOT_SEGMENT_WORD_EXCEPTIONS = frozenset({'git'})
+
+
+def _speak_dot_segment(segment: str) -> str:
+    if segment.lower() in _DOT_SEGMENT_WORD_EXCEPTIONS or re.search(r'[aeiouy]', segment):
+        return segment
+    return ' '.join(segment.upper())
+
+
 def _normalize_dot_prefixed_tokens(text: str) -> str:
+    def expand(match: re.Match[str]) -> str:
+        prefix, body = match.group(1), match.group(2)
+        segments = [s for s in re.split(r'[._-]+', body) if s]
+        return prefix + 'dot ' + ' '.join(_speak_dot_segment(s) for s in segments)
+
     return re.sub(
         r'(^|[\s(/])\.([a-z0-9][a-z0-9._-]*)',
-        lambda m: f"{m.group(1)}dot {re.sub(r'[._-]+', ' ', m.group(2))}",
+        expand,
         text,
         flags=re.IGNORECASE,
     )
