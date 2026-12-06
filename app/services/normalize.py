@@ -275,6 +275,11 @@ _SPOKEN_TECH_TERMS = {
     'usb-c': 'U S B C',
     # jsonl is said as a word ("jayson ell"), never the letter run "J S O N L"
     'jsonl': 'jayson ell',
+    # Bare "ids" has no clean token in the 4k vocab (only "id"/"kids"), so the
+    # model composes ['▁','id','s'] and synthesizes unstable mud — four takes of
+    # one sentence heard as aids/reported/hides/adds. "identifiers" is the same
+    # semantic slot and transcribed verbatim on both probe takes, so say that.
+    'ids': 'identifiers',
 }
 _SPOKEN_TECH_RE = re.compile(
     r'(?<![\w/.-])(?:' + '|'.join(map(re.escape, _SPOKEN_TECH_TERMS)) + r')(?![\w/]|\.\w)',

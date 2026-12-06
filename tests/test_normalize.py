@@ -1002,3 +1002,19 @@ def test_dot_prefixed_jsonl_uses_the_word_form():
     out = normalize_tts_text('see .jsonl config and .env files')
     assert 'dot jayson ell' in out
     assert 'dot env' in out
+
+
+def test_bare_ids_is_spoken_as_the_word_identifiers():
+    # Reports 12103c04/cbc50cb3/fdc152ec + probe10: bare "ids" has no clean token in
+    # the model's 4k vocab, so it composed ['▁','id','s'] and synthesized as unstable
+    # mud — four takes of one sentence heard as aids/reported/hides/adds. The
+    # spoken-tech map now says "identifiers", which transcribed verbatim on both
+    # probe takes. Case-insensitive on purpose: uppercase "IDs" was dropped entirely
+    # (probe9 heard "Citing those report is...").
+    out = normalize_tts_text('Suite cites those report ids in the summary.')
+    assert 'report identifiers' in out
+    assert 'ids' not in out.lower().split()
+    up = normalize_tts_text('Citing those report IDs in the summary.')
+    assert 'report identifiers' in up
+    # Filenames keep their own path: reports.jsonl still says "dot jayson ell".
+    assert 'reports dot jayson ell' in normalize_tts_text('pull reports.jsonl apart')
