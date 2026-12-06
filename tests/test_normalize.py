@@ -788,9 +788,12 @@ def test_repo_path_slash_is_read_as_slash():
     assert 'slash' in out and 'Docker Pocket T T S' in out
 
 
-def test_and_or_slash_is_read_as_slash():
+def test_and_or_slash_is_read_as_comma_pause():
+    # Word-word slashes are enumerations now ("seq/id/key" -> comma pauses, report
+    # 4e5e6029 heard a chain of spoken "slash"s); the raw "/" must still never survive.
     out = normalize_tts_text('Use the cache or/and the fallback.')
-    assert 'or slash and' in out
+    assert 'or, and' in out
+    assert 'slash' not in out
 
 
 def test_bare_url_stays_intact():
@@ -943,3 +946,38 @@ def test_prose_jsonl_is_spoken_as_a_word():
     # "jayson ell" in prose too.
     assert normalize_tts_text('parse the JSONL spec') == 'parse the jayson ell spec'
     assert normalize_tts_text('jsonl files here') == 'jayson ell files here'
+
+
+def test_all_caps_compound_constant_is_split_into_words():
+    # Reports 200eb921/7c22e428: these constants were read as alphabet recitals
+    # ("I N V A L I D R E F E R E N C E"). Unknown all-caps compounds of two real
+    # dictionary words are split and read as words instead.
+    assert 'invalid reference' in normalize_tts_text('the INVALIDREFERENCE paths')
+    assert 'source missing' in normalize_tts_text('only SOURCEMISSING qualify')
+    assert 'digest mismatch' in normalize_tts_text('DIGESTMISMATCH constants')
+
+
+def test_long_dotted_identifier_part_is_never_letter_spelled():
+    # "engine.recovertasks" was read as R E C O V E R T A S K S (report 200eb921).
+    # Dotted parts longer than five characters are code identifiers, not extensions.
+    out = normalize_tts_text('engine.recovertasks replays checkpoints')
+    assert 'R E C O V E R' not in out
+    assert 'recover tasks' in out
+
+
+def test_slash_enumeration_reads_as_comma_pause():
+    # "seq/id/key/links/objects" was heard as a chain of spoken "slash"s (report
+    # 4e5e6029): bare-word enumerations become comma pauses instead.
+    out = normalize_tts_text('checks seq/id/key/links/objects')
+    assert ' slash ' not in out
+    assert 'seq, id, key, links, objects' in out
+
+
+def test_brace_placeholder_arrow_and_empty_parens_are_spoken():
+    # Raw {sid}, → and () reached sentencepiece as unknown tokens and were dropped or
+    # garbled (reports 200eb921: "sessions/{sid}" not heard at all; 7c22e428:
+    # "Storage.recover()→lines()" came out as "recovervings").
+    out = normalize_tts_text('checks the sessions/{sid} marker')
+    assert '{' not in out and '}' not in out
+    assert 'sid' in out
+    assert ' to ' in normalize_tts_text('Storage.recover()→lines() raises')

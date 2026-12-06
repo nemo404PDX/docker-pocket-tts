@@ -310,7 +310,18 @@ def _speak_filename(match: re.Match[str]) -> str:
     for extension in extensions:
         pronounced = _EXTENSION_SPEECH.get(extension.lower())
         if pronounced is None:
-            pronounced = ' '.join(extension.upper())
+            lower_ext = extension.lower()
+            if len(lower_ext) <= 5:
+                # Short parts are extension-like: spell them out letter by letter
+                # ("run4.log" -> "L O G", "reports.json" -> "J S O N").
+                pronounced = ' '.join(extension.upper())
+            else:
+                # Long dotted parts are code identifiers, not extensions: never recite the
+                # alphabet for them. Split into dictionary words when possible ("engine dot
+                # recovertasks" was heard letter by letter — report 200eb921), otherwise
+                # read the word as-is (the model reads bare compounds like "schemaversion"
+                # acceptably; letter runs were rejected by ear).
+                pronounced = _split_compound_word(lower_ext) or lower_ext
         spoken += ' dot ' + pronounced
     return spoken
 
@@ -546,6 +557,10 @@ def _normalize_internal(
     # <0x2F> (unknown control token) and the model emits noise around it. Runs AFTER number
     # expansion so digit pairs ("1/2", dates) are already fractions; frozen tokens (unix
     # paths, URLs, filenames) keep their slashes because they were protected earlier.
+    # Symbol placeholders run BEFORE slash expansion so "imports/{sid}" becomes
+    # "imports/ sid" and the enumeration rule can comma-join it. Raw braces/arrows/empty
+    # parens reaching sentencepiece are unknown tokens the model drops or garbles.
+    protected_text = _speak_symbol_placeholders(protected_text)
     protected_text = _expand_slash_connectors(protected_text)
     protected_text = _protect_punctuation(protected_text)
     protected_text = _restore_tokens(protected_text, token_map)
@@ -825,6 +840,13 @@ def _expand_acronyms(text: str) -> str:
             # Pronouncing Dictionary: an initialism's entry is its letters spelled out, a
             # word-acronym's is a real pronunciation.
             return token.lower()
+        if len(token) >= 8:
+            # Unknown compound of two real words ("INVALIDREFERENCE", "SOURCEMISSING"):
+            # read the words instead of reciting the alphabet — debug-proxy reports
+            # 200eb921 and 7c22e428 heard 12-16 letter runs for these constants.
+            split = _split_compound_word(token)
+            if split:
+                return split
         return ' '.join(token)
 
     text = _ALL_CAPS_WORD_RE.sub(replace, text)
@@ -1039,6 +1061,35 @@ def _is_english_word(token: str) -> bool | None:
         return None
 
 
+# Minimum length of each half when splitting an unknown compound into words.
+_COMPOUND_MIN_PART = 3
+
+
+def _split_compound_word(word: str) -> str | None:
+    """Split a two-word compound ("INVALIDREFERENCE" -> "invalid reference").
+
+    Uses the same pyspellchecker dictionary as the all-caps resolution: both halves must
+    be real words, each at least _COMPOUND_MIN_PART characters long. Returns None when
+    the token is not a clean two-word compound (or the dictionary is unavailable), so
+    callers keep their existing fallbacks. Letter-spelling an 8+ character unknown was
+    heard as an alphabet recital in debug-proxy reports (200eb921, 7c22e428).
+    """
+    sc = _load_spell_checker()
+    if sc is None:
+        return None
+    w = word.lower()
+    if len(w) < 2 * _COMPOUND_MIN_PART:
+        return None
+    for i in range(_COMPOUND_MIN_PART, len(w) - _COMPOUND_MIN_PART + 1):
+        head, tail = w[:i], w[i:]
+        try:
+            if head in sc and tail in sc:
+                return f'{head} {tail}'
+        except Exception:  # pragma: no cover - defensive; a lookup error shouldn't kill TTS
+            return None
+    return None
+
+
 # Segments inside dot-prefixed tokens that are pure consonant clusters cannot be
 # pronounced as words: the model fuses them with what follows ("dot stt venv" was
 # heard as "Stanven"/"Stven" — debug-proxy reports 28a43267, dd984df9, 0eaeb22b).
@@ -1113,8 +1164,30 @@ def _expand_equals_signs(text: str) -> str:
 _SLASH_CONNECTOR_RE = re.compile(r'([\w\x03])\s*/\s*(?=[\w\x02])')
 
 
+_SLASH_LIST_RE = re.compile(r'(?<![\w\x02\x03.-])([A-Za-z][A-Za-z0-9_-]{1,14})\s*/\s*(?=[A-Za-z])')
+
+
 def _expand_slash_connectors(text: str) -> str:
+    # A slash between two bare short words is an enumeration ("seq/id/key/links/objects"),
+    # not a path: reading every separator as "slash" was reported as awkward for lists of
+    # field names (debug-proxy report 4e5e6029). Comma pauses read naturally. Only fires
+    # when both sides are plain word tokens; anything touching a frozen token (repo paths,
+    # URLs), a dot or digits keeps the "slash" rule below.
+    text = _SLASH_LIST_RE.sub(lambda m: f"{m.group(1)}, ", text)
     return _SLASH_CONNECTOR_RE.sub(lambda m: f"{m.group(1)} slash ", text)
+
+
+# Braced placeholders ("sessions/{sid}"), unicode arrows and empty call parens. sentencepiece
+# shreds these raw symbols and the model drops or garbles them (reports 200eb921/7c22e428:
+# "sessions/{sid}" was not heard at all, "Storage.recover()→lines()" came out as noise).
+_BRACE_PLACEHOLDER_RE = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]*)\}')
+
+
+def _speak_symbol_placeholders(text: str) -> str:
+    """Read placeholder contents; arrows become 'to'; empty call parens are dropped."""
+    text = _BRACE_PLACEHOLDER_RE.sub(r' \1 ', text)
+    text = text.replace('\u2192', ' to ')
+    return re.sub(r'\(\)', ' ', text)
 
 
 def _protect_punctuation(text: str) -> str:
