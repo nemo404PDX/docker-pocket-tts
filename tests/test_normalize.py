@@ -981,3 +981,24 @@ def test_brace_placeholder_arrow_and_empty_parens_are_spoken():
     assert '{' not in out and '}' not in out
     assert 'sid' in out
     assert ' to ' in normalize_tts_text('Storage.recover()→lines() raises')
+
+
+def test_three_word_compound_constant_splits_into_all_words():
+    # Report e869827e: COMPACTIDENTIFIERSPEECH reached sentencepiece as an alphabet
+    # recital and whisper heard a truncated "COMPACTIDENTIF". The compound splitter is
+    # a word-break DP now, so constants that fuse three (or four) dictionary words are
+    # split into all of them instead of being spelled out.
+    out = normalize_tts_text('curated COMPACTIDENTIFIERSPEECH map')
+    assert 'compact identifier speech' in out
+    assert 'C O M P A C T' not in out
+    # Two-word splits must keep working exactly as before (reports 200eb921/7c22e428).
+    assert 'invalid reference' in normalize_tts_text('the INVALIDREFERENCE paths')
+
+
+def test_dot_prefixed_jsonl_uses_the_word_form():
+    # Report 57be1f37: a bare ".jsonl" was sent to the model as raw lowercase "jsonl",
+    # which it cannot pronounce (whisper dropped the token). The dot-prefix path now
+    # consults _EXTENSION_SPEECH, same as the filename path does.
+    out = normalize_tts_text('see .jsonl config and .env files')
+    assert 'dot jayson ell' in out
+    assert 'dot env' in out

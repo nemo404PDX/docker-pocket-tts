@@ -1061,32 +1061,53 @@ def _is_english_word(token: str) -> bool | None:
         return None
 
 
-# Minimum length of each half when splitting an unknown compound into words.
+# Minimum length of each part when splitting an unknown compound into words.
 _COMPOUND_MIN_PART = 3
+# Cap on parts: real code identifiers rarely exceed three words, and a tight cap
+# keeps the word-break DP from inventing silly four-way splits of long garbage.
+_COMPOUND_MAX_PARTS = 4
 
 
 def _split_compound_word(word: str) -> str | None:
-    """Split a two-word compound ("INVALIDREFERENCE" -> "invalid reference").
+    """Split an unknown compound into dictionary words ("INVALIDREFERENCE" -> "invalid reference").
 
-    Uses the same pyspellchecker dictionary as the all-caps resolution: both halves must
-    be real words, each at least _COMPOUND_MIN_PART characters long. Returns None when
-    the token is not a clean two-word compound (or the dictionary is unavailable), so
-    callers keep their existing fallbacks. Letter-spelling an 8+ character unknown was
-    heard as an alphabet recital in debug-proxy reports (200eb921, 7c22e428).
+    Word-break dynamic programming over the same pyspellchecker dictionary as the all-caps
+    resolution: every part must be a real word of at least _COMPOUND_MIN_PART characters,
+    with at most _COMPOUND_MAX_PARTS parts; fewest parts wins. Returns None when the token
+    is not a clean compound (or the dictionary is unavailable), so callers keep their
+    existing fallbacks. Letter-spelling an 8+ character unknown was heard as an alphabet
+    recital in debug-proxy reports (200eb921, 7c22e428) — and multi-word constants like
+    COMPACTIDENTIFIERSPEECH (report e869827e: whisper heard a truncated "COMPACTIDENTIF")
+    need three parts, so a two-way split is not enough.
     """
     sc = _load_spell_checker()
     if sc is None:
         return None
     w = word.lower()
-    if len(w) < 2 * _COMPOUND_MIN_PART:
+    n = len(w)
+    if n < 2 * _COMPOUND_MIN_PART or n > 64:
         return None
-    for i in range(_COMPOUND_MIN_PART, len(w) - _COMPOUND_MIN_PART + 1):
-        head, tail = w[:i], w[i:]
-        try:
-            if head in sc and tail in sc:
-                return f'{head} {tail}'
-        except Exception:  # pragma: no cover - defensive; a lookup error shouldn't kill TTS
-            return None
+    try:
+        # best[i] = fewest-part tuple covering w[:i]; None when unreachable.
+        best: list[tuple[str, ...] | None] = [None] * (n + 1)
+        best[0] = ()
+        for end in range(1, n + 1):
+            for start in range(max(0, end - 24), end - _COMPOUND_MIN_PART + 1):
+                prev = best[start]
+                if prev is None or len(prev) >= _COMPOUND_MAX_PARTS:
+                    continue
+                part = w[start:end]
+                if part not in sc:
+                    continue
+                candidate = prev + (part,)
+                current = best[end]
+                if current is None or len(candidate) < len(current):
+                    best[end] = candidate
+        parts = best[n]
+        if parts and len(parts) >= 2:
+            return ' '.join(parts)
+    except Exception:  # pragma: no cover - defensive; a lookup error shouldn't kill TTS
+        return None
     return None
 
 
@@ -1100,6 +1121,13 @@ _DOT_SEGMENT_WORD_EXCEPTIONS = frozenset({'git'})
 
 
 def _speak_dot_segment(segment: str) -> str:
+    # Curated word pronunciations win first: a bare ".jsonl" reached sentencepiece as
+    # raw lowercase "jsonl" and the model could not pronounce it (whisper dropped the
+    # token entirely — debug-proxy report 57be1f37), while the filename path already
+    # says "jayson ell" for the same extension.
+    spoken = _EXTENSION_SPEECH.get(segment.lower())
+    if spoken is not None:
+        return spoken
     if segment.lower() in _DOT_SEGMENT_WORD_EXCEPTIONS or re.search(r'[aeiouy]', segment):
         return segment
     return ' '.join(segment.upper())
