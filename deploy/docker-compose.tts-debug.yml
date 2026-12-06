@@ -1,0 +1,17 @@
+name: pocket-tts-debug
+services:
+  tts-debug:
+    build: ../tts-debug
+    ports:
+      - "127.0.0.1:${TTS_DEBUG_PORT:-49113}:49113"
+    environment:
+      TTS_DEBUG_UPSTREAM: "${TTS_DEBUG_UPSTREAM:-http://host.docker.internal:49112}"
+      TTS_DEBUG_MODEL: "${TTS_DEBUG_MODEL:-small.en}"
+      TTS_DEBUG_PCM_RATE: "${TTS_DEBUG_PCM_RATE:-24000}"
+      TTS_DEBUG_REPORT_LOG: "${TTS_DEBUG_REPORT_LOG-/logs/reports.jsonl}"
+    volumes:
+      - whisper-models:/model-cache
+      - ../data/logs/tts-debug:/logs
+volumes:
+  whisper-models:
+

@@ -41,6 +41,51 @@ curl -N http://localhost:49112/v1/audio/speech \
 
 ---
 
+## Optional: TTS debug proxy
+
+Use the debug proxy to check what an agent actually sent to TTS and what came
+back in the audio. It's a separate Compose project: start or stop it without
+restarting or changing the normal service on port `49112`.
+
+With Pocket TTS already running, run these from the repository root:
+
+```powershell
+# Start the proxy
+docker compose -f deploy/docker-compose.tts-debug.yml up -d --build
+
+# Stop only the proxy
+docker compose -f deploy/docker-compose.tts-debug.yml down
+```
+
+Set the dev client's TTS base URL to `http://127.0.0.1:49113/v1` (full speech
+endpoint: `http://127.0.0.1:49113/v1/audio/speech`). Keep normal clients on
+`49112`. The proxy relays audio unchanged, including streams, then runs
+faster-whisper on the CPU in the background. The first report may take longer
+while the model downloads.
+
+- **Read a report:** Follow `X-TTS-Debug-Report` from the speech response (it
+  arrives title-cased as `X-Tts-Debug-Report`, so match header names
+  case-insensitively) or list recent IDs at `GET /debug/reports`. Each report includes the input
+  received by the proxy, the transcript, timestamps, and word-level edits.
+- **Read from Hermes:** The rotating JSONL log is
+  `data/logs/tts-debug/reports.jsonl`. Match the row's `id` to the response's
+  `X-TTS-Debug-Id`. A local Hermes backend can read the file directly if it
+  has access to the checkout; on this Windows host, WSL sees it under
+  `/mnt/e/SERVICES/docker-pocket-tts/data/logs/tts-debug/reports.jsonl`
+  with standard drive mounts. A remote backend cannot read that local path.
+- **Interpret the diff:** For `/`, “slash” and “forward slash” both pass;
+  omission or “backslash” is flagged. If a word is missing but the report
+  passes, compare the original agent reply with the proxy input first.
+  Client-side cleanup can remove text before TTS ever sees it. A mismatch
+  can also be a Whisper error, so listen before changing pronunciation rules.
+
+The listener is loopback-only by default. The log survives restarts and
+contains raw text but no audio or auth headers; keep it local. See the
+[debug proxy guide](tts-debug/README.md) for a smoke test, log settings, and
+remote-access options.
+
+---
+
 ## Local development
 
 No Docker needed. A virtualenv is enough (the repo uses `uv` to create it, but plain `python -m venv` works too).
