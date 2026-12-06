@@ -273,6 +273,8 @@ _SPOKEN_TECH_TERMS = {
     'ipv4': 'I P version four', 'ipv6': 'I P version six',
     'http/2': 'H T T P version two', 'http/3': 'H T T P version three',
     'usb-c': 'U S B C',
+    # jsonl is said as a word ("jayson ell"), never the letter run "J S O N L"
+    'jsonl': 'jayson ell',
 }
 _SPOKEN_TECH_RE = re.compile(
     r'(?<![\w/.-])(?:' + '|'.join(map(re.escape, _SPOKEN_TECH_TERMS)) + r')(?![\w/]|\.\w)',
@@ -286,18 +288,30 @@ def _speak_source_line(match: re.Match[str]) -> str:
     return f"{re.sub(r'[_-]+', ' ', stem).lower()} dot {' '.join(extension.upper())}, {line}"
 
 
+# Extensions that are pronounced as words rather than letter by letter. "jsonl" is
+# commonly said "jay-sawn ell"/"jayson ell", NOT the letter run "J S O N L" — the
+# spelled form was heard as static in debug-proxy clips and rejected by ear.
+_EXTENSION_SPEECH = {
+    'jsonl': 'jayson ell',
+}
+
+
 def _speak_filename(match: re.Match[str]) -> str:
-    # Spoken form of a bare filename: underscore/hyphen-separated stem words plus
-    # each dotted extension part spelled out letter by letter, following the
-    # convention _speak_source_line already uses ('test_proxy.py' -> 'test proxy dot P Y').
-    # Freezing the raw token instead let sentencepiece shred the '.' and the
-    # extension ("reports.jsonl" was heard as "Sun will part" / "Jessilapart" —
-    # debug-proxy reports 885a566e, 0eaeb22b).
+    # Spoken form of a bare filename: underscore/hyphen-separated stem words plus each
+    # dotted extension part. Most extensions are spelled out letter by letter (following
+    # the _speak_source_line convention, 'test_proxy.py' -> 'test proxy dot P Y'); a few
+    # have a curated word pronunciation in _EXTENSION_SPEECH ('reports.jsonl' ->
+    # 'reports dot jayson ell'). Freezing the raw token instead let sentencepiece shred
+    # the '.' and the extension ("reports.jsonl" was heard as "Sun will part" /
+    # "Jessilapart" — debug-proxy reports 885a566e, 0eaeb22b).
     parts = [p for p in match.group(0).split('.') if p]
     stem, *extensions = parts
     spoken = re.sub(r'[_-]+', ' ', stem).lower()
     for extension in extensions:
-        spoken += ' dot ' + ' '.join(extension.upper())
+        pronounced = _EXTENSION_SPEECH.get(extension.lower())
+        if pronounced is None:
+            pronounced = ' '.join(extension.upper())
+        spoken += ' dot ' + pronounced
     return spoken
 
 

@@ -933,4 +933,13 @@ def test_dot_prefixed_vowel_segments_stay_words():
 def test_bare_multi_part_extension_is_spoken():
     # "reports.jsonl" was heard as "Sun will part"/"Jessilapart" (reports 885a566e,
     # 0eaeb22b): the frozen raw token reached sentencepiece with its '.' and extension.
-    assert normalize_tts_text('pull reports.jsonl apart') == 'pull reports dot J S O N L apart'
+    # Letter spelling was rejected too — jsonl is said as a word ("jayson ell").
+    assert normalize_tts_text('pull reports.jsonl apart') == 'pull reports dot jayson ell apart'
+
+
+def test_prose_jsonl_is_spoken_as_a_word():
+    # Bare jsonl/JSONL (not inside a filename) must never reach the model as the raw
+    # token or as the letter run "J S O N L" — both were rejected by ear; it is said
+    # "jayson ell" in prose too.
+    assert normalize_tts_text('parse the JSONL spec') == 'parse the jayson ell spec'
+    assert normalize_tts_text('jsonl files here') == 'jayson ell files here'
