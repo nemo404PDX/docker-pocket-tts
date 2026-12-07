@@ -1017,3 +1017,27 @@ def test_two_char_word_tails_split_instead_of_letter_recital():
     # existing fallback instead of being split into nonsense.
     out2 = normalize_tts_text('XPATHS ABCDEF ZZZQ')
     assert 'X P A T H S' in out2
+
+
+def test_number_ranges_and_prose_dashes_read_as_pauses():
+    # Report 21158ecb: bare "lines 258–290" fell through to the PUNCT_RULES dash->comma
+    # restore and came out as a comma collision ("two hundred fifty-eight,two hundred
+    # ninety"); reports ae9d3b5e/62f5eb92/66324a77: spaced em-dashes restored with the
+    # space kept before the comma ("subprocess , rerunning"). Ranges now read as "to",
+    # matching both the ASCII-hyphen behavior of number expansion and _speak_source_line.
+    out = normalize_tts_text('Real path this time \u2014 reading lines 258\u2013290 of the source.')
+    assert 'time, reading' in out
+    assert 'two hundred fifty-eight to two hundred ninety' in out
+    assert 'subprocess, rerunning' in normalize_tts_text(
+        'issue via subprocess \u2014 rerunning through the terminal path')
+    # Unspaced prose dashes get canonical spacing instead of a collision.
+    assert 'dash, here' in normalize_tts_text('unspaced dash\u2013here too')
+    # "!=" reads as words like "=" and "==".
+    out = normalize_tts_text('the check schemaversion != one passes')
+    assert 'schemaversion is not equal one' in out
+    # Controls: file:line ranges (consumed during protection) and ASCII-hyphen number
+    # ranges keep their existing readings; IP digit-reading untouched.
+    out = normalize_tts_text('see normalize.py:258\u2013290 and pages 12-16 at 192.168.1.5')
+    assert 'lines two hundred fifty-eight to two hundred ninety' in out
+    assert 'twelve to sixteen' in out
+    assert 'one nine two dot one six eight' in out

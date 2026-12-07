@@ -551,7 +551,23 @@ def _normalize_internal(
     # Assignment/comparison equals ("FRAMES_AFTER_EOS=6", "a==b") — same rationale as plus:
     # a raw "=" is an unknown sentencepiece token and the model emits noise around it.
     protected_text = _expand_equals_signs(protected_text)
+    # "a != b" reaches sentencepiece as the same unknown raw tokens (audit row
+    # "schemaversion != one" passed through unexpanded); read the operator as words.
+    protected_text = _expand_not_equals(protected_text)
     if config.run_number_expansion:
+        # Bare number ranges with en/em dashes ("lines 258–290") read as "to", matching both
+        # the ASCII-hyphen behavior of number expansion ("12-16" -> "twelve to sixteen") and
+        # the _speak_source_line convention for file:line ranges. Report 21158ecb fed "lines
+        # 258–290" to the dash->comma PUNCT_RULES restore and it came out "two hundred
+        # fifty-eight,two hundred ninety" — comma collision, no pause word. Digits required on
+        # both sides; runs before number expansion while the operands are still digits. ASCII
+        # hyphens never match here (number expansion already speaks those as "to"), so
+        # UUID-ish tokens and dates keep their existing handling.
+        protected_text = re.sub(r'(?<=\d)[ \t]*[\u2013\u2014][ \t]*(?=\d)', ' to ', protected_text)
+        # Any remaining prose dash (spaced or not) is a comma pause with canonical spacing:
+        # the PUNCT_RULES dash restore left "subprocess , rerunning" with a space before the
+        # comma and "dash,here" collisions (reports ae9d3b5e/62f5eb92/66324a77, 21158ecb).
+        protected_text = re.sub(r'[ \t]*[\u2013\u2014][ \t]*', ', ', protected_text)
         protected_text = _NUMBER_PREPROCESSOR.process(protected_text)
     # Slashes between LETTERS (repo paths, "and/or") — a raw "/" reaches sentencepiece as
     # <0x2F> (unknown control token) and the model emits noise around it. Runs AFTER number
@@ -1183,6 +1199,16 @@ _EQUALS_SIGN_RE = re.compile(r'([\w\x03])\s*={1,2}\s*(?=[\w\x02]|["\'][^\s"\']|[
 
 def _expand_equals_signs(text: str) -> str:
     return _EQUALS_SIGN_RE.sub(lambda m: f"{m.group(1)} equals ", text)
+
+
+# "a != b" — the "!" and "=" both reach sentencepiece as unknown raw tokens when left
+# verbatim (audit row "schemaversion != one" passed through unexpanded). Same operand
+# guards as _EQUALS_SIGN_RE; read the operator as words.
+_NOT_EQUALS_RE = re.compile(r'([\w\x03])\s*!=\s*(?=[\w\x02])')
+
+
+def _expand_not_equals(text: str) -> str:
+    return _NOT_EQUALS_RE.sub(lambda m: f"{m.group(1)} is not equal ", text)
 
 
 # A slash used as a separator between two words ("nemo404PDX/docker-pocket-tts" — repo
